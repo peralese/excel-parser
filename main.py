@@ -32,11 +32,7 @@ else:
 # --- Output folders ---
 timestamp = datetime.now().strftime('%Y-%m-%d_%H%M')
 output_base_folder = os.path.join('output', timestamp)
-
-# Subfolder for per-app outputs
 app_summary_folder = os.path.join(output_base_folder, 'app_summary')
-
-# Ensure folders exist
 os.makedirs(output_base_folder, exist_ok=True)
 os.makedirs(app_summary_folder, exist_ok=True)
 
@@ -45,35 +41,34 @@ source_folder = 'input_workbooks'
 main_file = 'main.xlsx'
 custom_main_tab_name = 'Workstream #2b Applications'
 
-# Collect all source files (prioritize main.xlsx)
+# File ordering: main.xlsx first
 all_files = [f for f in os.listdir(source_folder) if f.endswith('.xlsx') and not f.startswith('~$')]
 ordered_files = [main_file] + [f for f in all_files if f.lower() != main_file.lower()]
 
-# Consolidation bucket: {filename: [df, df, df]}
-consolidated_outputs = {}
+# ENVIRONMENT values to split on
+env_values = [
+    'Production', 'Development', 'Test', 'Surplus',
+    'Disaster_Recovery', 'Pre-Production'
+]
 
-# --- Preload and process main.xlsx for all app_ids (for consolidated output) ---
+# Consolidated data containers
+consolidated_outputs = {}
 main_matches = []
+
+# --- Preload main.xlsx for consolidated processing ---
 main_filepath = os.path.join(source_folder, main_file)
 try:
-    main_sheets = pd.read_excel(main_filepath, sheet_name=None)
+    main_sheets = pd.read_excel(main_filepath, sheet_name=None, header=0)
     for sheet_name, df in main_sheets.items():
         for app_id, _ in app_id_name_map:
             matches = df[df.apply(lambda row: app_id in row.values, axis=1)]
             if not matches.empty:
-                if not df.empty:
-                    data_only = df.iloc[1:]  # skip header row
-                    data_matches = data_only[data_only.apply(lambda row: app_id in row.values, axis=1)]
-                    if not data_matches.empty:
-                        data_matches.columns = df.columns  # ensure correct headers
-                        main_matches.append(data_matches)
-
+                main_matches.append(matches)
 except Exception as e:
     print(f"❌ Could not load main.xlsx for consolidated processing: {e}")
 
-# --- Process per-app outputs ---
+# --- Per-app output generation ---
 for app_id, app_name in app_id_name_map:
-    # Sanitize app_name for safe filenames
     safe_app_name = re.sub(r'[\\/*?:"<>|]', "_", str(app_name))
     output_file = os.path.join(app_summary_folder, f'app_summary_{safe_app_name}_{app_id}.xlsx')
 
@@ -82,7 +77,7 @@ for app_id, app_name in app_id_name_map:
             filepath = os.path.join(source_folder, filename)
 
             try:
-                sheets = pd.read_excel(filepath, sheet_name=None)
+                sheets = pd.read_excel(filepath, sheet_name=None, header=0)
             except Exception as e:
                 print(f"❌ Could not read {filename}: {e}")
                 continue
@@ -92,33 +87,34 @@ for app_id, app_name in app_id_name_map:
                     matches = df[df.apply(lambda row: app_id in row.values, axis=1)]
 
                     if not matches.empty:
-                        # Tab naming
-                        if filename.lower() == main_file.lower():
-                            output_sheet = custom_main_tab_name
-                        else:
-                            output_sheet = os.path.splitext(filename)[0][:31]
-
+                        output_sheet = custom_main_tab_name if filename.lower() == main_file.lower() else os.path.splitext(filename)[0][:31]
                         matches.to_excel(writer, sheet_name=output_sheet, index=False)
                         print(f"✅ App {app_id} ({app_name}) found in {filename} → {sheet_name}")
 
-                        # Collect for consolidated output (skip main.xlsx)
                         if filename.lower() != main_file.lower():
-                            if filename not in consolidated_outputs:
-                                consolidated_outputs[filename] = []
-                            consolidated_outputs[filename].append(matches)
+                            consolidated_outputs.setdefault(filename, []).append(matches)
 
                 except Exception as e:
                     print(f"⚠️ Error processing sheet '{sheet_name}' in {filename}: {e}")
 
     print(f"📄 Finished: app_summary_{safe_app_name}_{app_id}.xlsx")
 
-# --- Write consolidated source_summary files ---
+# --- Write consolidated source_summary files (with ENVIRONMENT split) ---
 for filename, df_list in consolidated_outputs.items():
     all_matches = pd.concat(df_list, ignore_index=True)
     summary_file = os.path.join(output_base_folder, f'source_summary_{os.path.splitext(filename)[0]}.xlsx')
 
     with pd.ExcelWriter(summary_file, engine='openpyxl') as writer:
-        all_matches.to_excel(writer, sheet_name='Matches', index=False)
+        # Always write "All" tab first
+        all_matches.to_excel(writer, sheet_name='All', index=False)
+
+        # If ENVIRONMENT column exists, split it
+        if 'ENVIRONMENT' in all_matches.columns:
+            for env in env_values:
+                env_df = all_matches[all_matches['ENVIRONMENT'] == env]
+                if not env_df.empty:
+                    env_sheet = env[:31]  # Excel sheet name limit
+                    env_df.to_excel(writer, sheet_name=env_sheet, index=False)
 
     print(f"📄 Finished: {os.path.basename(summary_file)}")
 
