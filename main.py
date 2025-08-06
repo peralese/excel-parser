@@ -51,7 +51,25 @@ ordered_files = [main_file] + [f for f in all_files if f.lower() != main_file.lo
 
 # Consolidation bucket: {filename: [df, df, df]}
 consolidated_outputs = {}
-main_matches = []  # For separate Workstream #2b Applications.xlsx output
+
+# --- Preload and process main.xlsx for all app_ids (for consolidated output) ---
+main_matches = []
+main_filepath = os.path.join(source_folder, main_file)
+try:
+    main_sheets = pd.read_excel(main_filepath, sheet_name=None)
+    for sheet_name, df in main_sheets.items():
+        for app_id, _ in app_id_name_map:
+            matches = df[df.apply(lambda row: app_id in row.values, axis=1)]
+            if not matches.empty:
+                if not df.empty:
+                    data_only = df.iloc[1:]  # skip header row
+                    data_matches = data_only[data_only.apply(lambda row: app_id in row.values, axis=1)]
+                    if not data_matches.empty:
+                        data_matches.columns = df.columns  # ensure correct headers
+                        main_matches.append(data_matches)
+
+except Exception as e:
+    print(f"❌ Could not load main.xlsx for consolidated processing: {e}")
 
 # --- Process per-app outputs ---
 for app_id, app_name in app_id_name_map:
@@ -77,7 +95,6 @@ for app_id, app_name in app_id_name_map:
                         # Tab naming
                         if filename.lower() == main_file.lower():
                             output_sheet = custom_main_tab_name
-                            main_matches.append(matches)
                         else:
                             output_sheet = os.path.splitext(filename)[0][:31]
 
@@ -116,8 +133,3 @@ if main_matches:
     print(f"📄 Finished: {os.path.basename(main_output_file)}")
 
 print(f"\n📁 All output saved in: {output_base_folder}")
-
-
-
-
-
